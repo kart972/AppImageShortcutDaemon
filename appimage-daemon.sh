@@ -3,6 +3,9 @@
 # AppImage Auto-Shortcut Daemon
 # This script monitors a directory for AppImage files and automatically creates desktop shortcuts
 
+# Manually set path for service context
+PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin
+
 # Configuration
 APPIMAGE_DIR="$HOME/Applications/AppImages"
 DESKTOP_DIR="$HOME/.local/share/applications"
@@ -177,11 +180,12 @@ monitor_directory() {
     log_message "AppImage daemon started. Monitoring: $APPIMAGE_DIR"
     
     # Process existing AppImages first
-    process_existing_appimages
+    # process_existing_appimages
     
     # Monitor directory for changes using inotifywait
     # Use pipe character | as delimiter to handle filenames with spaces
-    inotifywait -m -e create -e moved_to -e delete -e moved_from --format '%e|%f' "$APPIMAGE_DIR" 2>&1 | while IFS='|' read -r event file; do
+    # Because of buffering issues with inotifywait on linux, as it waits for 4KB data to pass it through "|", we use stdbuf to ensure real-time output
+    stdbuf -oL inotifywait -m -e create -e moved_to -e delete -e moved_from --format '%e|%f' "$APPIMAGE_DIR" | while IFS='|' read -r event file; do
         # Skip inotifywait setup messages
         if [[ "$event" == "Setting up watches."* ]] || [[ "$event" == "Watches established."* ]]; then
             continue
