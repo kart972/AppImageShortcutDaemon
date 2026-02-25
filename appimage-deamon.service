@@ -1,0 +1,14 @@
+[Unit]
+Description=AppImage Auto-Shortcut Daemon
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/appimage-daemon
+Restart=on-failure
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
