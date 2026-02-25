@@ -56,8 +56,9 @@ extract_icon() {
 # Function to create desktop entry
 create_desktop_entry() {
     local appimage_path="$1"
-    local appimage_name=$(basename "$appimage_path" .AppImage)
-    local desktop_file="$DESKTOP_DIR/${appimage_name}.desktop"
+    local appimage_filename=$(basename "$appimage_path" .AppImage)
+    local appimage_name=$(clean_app_name "$appimage_filename")
+    local desktop_file="$DESKTOP_DIR/${appimage_filename}.desktop"
     
     log_message "Creating desktop entry for: $appimage_name"
     
@@ -65,7 +66,7 @@ create_desktop_entry() {
     chmod +x "$appimage_path"
     
     # Try to extract icon
-    local icon_path=$(extract_icon "$appimage_path" "$appimage_name")
+    local icon_path=$(extract_icon "$appimage_path" "$appimage_filename")
     
     if [ -z "$icon_path" ]; then
         icon_path="application-x-executable"
@@ -94,23 +95,22 @@ EOF
     update-desktop-database "$DESKTOP_DIR" 2>/dev/null
 }
 
-# Function to remove desktop entry
-remove_desktop_entry() {
-    local appimage_name=$(basename "$1" .AppImage)
-    local desktop_file="$DESKTOP_DIR/${appimage_name}.desktop"
-    local icon_file="$ICON_DIR/${appimage_name}.png"
+# Function to clean app name (remove version numbers and architecture info)
+clean_app_name() {
+    local raw_name="$1"
     
-    if [ -f "$desktop_file" ]; then
-        rm "$desktop_file"
-        log_message "Removed desktop entry: $desktop_file"
-    fi
+    # Remove common patterns: version numbers, architecture, etc.
+    # Examples: -1.2.3, -v1.2.3, -x86_64, -amd64, -linux, etc.
+    local cleaned=$(echo "$raw_name" | sed -E 's/-[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-z0-9]+)?//g' | \
+                                        sed -E 's/-(x86_64|amd64|i386|i686|arm64|armhf)//g' | \
+                                        sed -E 's/-(linux|Linux)//g' | \
+                                        sed -E 's/-v[0-9].*//g' | \
+                                        sed -E 's/_/ /g' | \
+                                        sed -E 's/-/ /g' | \
+                                        sed -E 's/  +/ /g' | \
+                                        xargs)
     
-    if [ -f "$icon_file" ]; then
-        rm "$icon_file"
-        log_message "Removed icon: $icon_file"
-    fi
-    
-    update-desktop-database "$DESKTOP_DIR" 2>/dev/null
+    echo "$cleaned"
 }
 
 # Function to process existing AppImages
@@ -130,6 +130,28 @@ process_existing_appimages() {
     done
 }
 
+
+# Function to remove desktop entry
+remove_desktop_entry() {
+    local appimage_name=$(basename "$1" .AppImage)
+    local desktop_file="$DESKTOP_DIR/${appimage_name}.desktop"
+    local icon_file="$ICON_DIR/${appimage_name}.png"
+    
+    if [ -f "$desktop_file" ]; then
+        rm "$desktop_file"
+        log_message "Removed desktop entry: $desktop_file"
+    fi
+    
+    if [ -f "$icon_file" ]; then
+        rm "$icon_file"
+        log_message "Removed icon: $icon_file"
+    fi
+    
+    update-desktop-database "$DESKTOP_DIR" 2>/dev/null
+}
+
+
+
 # Main monitoring function
 monitor_directory() {
     log_message "AppImage daemon started. Monitoring: $APPIMAGE_DIR"
@@ -137,10 +159,10 @@ monitor_directory() {
     # Process existing AppImages first
     process_existing_appimages
     
-    # Monitor directory for changes using inotifywait
-    inotifywait -m -e create -e moved_to -e delete -e moved_from --format '%e %f' "$APPIMAGE_DIR" | while read event file; do
+    # Monitor directory for changes using inotifywait (only watch for new files)
+    inotifywait -m -e create -e moved_to --format '%e %f' "$APPIMAGE_DIR" | while read event file; do
         if [[ "$file" == *.AppImage ]]; then
-            case "$event" in
+         case "$event" in
                 CREATE|MOVED_TO)
                     sleep 1  # Wait a moment for file to be fully copied
                     create_desktop_entry "$APPIMAGE_DIR/$file"
