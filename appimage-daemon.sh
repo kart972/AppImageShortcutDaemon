@@ -133,21 +133,41 @@ process_existing_appimages() {
 
 # Function to remove desktop entry
 remove_desktop_entry() {
-    local appimage_name=$(basename "$1" .AppImage)
-    local desktop_file="$DESKTOP_DIR/${appimage_name}.desktop"
-    local icon_file="$ICON_DIR/${appimage_name}.png"
+    local appimage_path="$1"
+    local appimage_filename=$(basename "$appimage_path" .AppImage)
+    local desktop_file="$DESKTOP_DIR/${appimage_filename}.desktop"
+    local icon_file="$ICON_DIR/${appimage_filename}.png"
+    
+    log_message "======== REMOVE FUNCTION CALLED ========"
+    log_message "Input path: $appimage_path"
+    log_message "Extracted filename: $appimage_filename"
+    log_message "Looking for desktop file: $desktop_file"
+    log_message "Looking for icon file: $icon_file"
+    
+    local removed_something=0
     
     if [ -f "$desktop_file" ]; then
-        rm "$desktop_file"
-        log_message "Removed desktop entry: $desktop_file"
+        rm -f "$desktop_file"
+        log_message "✓ Removed desktop file: $desktop_file"
+        removed_something=1
+    else
+        log_message "✗ Desktop file not found at: $desktop_file"
     fi
     
     if [ -f "$icon_file" ]; then
-        rm "$icon_file"
-        log_message "Removed icon: $icon_file"
+        rm -f "$icon_file"
+        log_message "✓ Removed icon file: $icon_file"
+        removed_something=1
+    else
+        log_message "✗ Icon file not found at: $icon_file"
     fi
     
-    update-desktop-database "$DESKTOP_DIR" 2>/dev/null
+    if [ $removed_something -eq 1 ]; then
+        update-desktop-database "$DESKTOP_DIR" 2>/dev/null
+        log_message "✓ Updated desktop database"
+    fi
+    
+    log_message "======== REMOVE FUNCTION COMPLETED ========"
 }
 
 
@@ -159,18 +179,36 @@ monitor_directory() {
     # Process existing AppImages first
     process_existing_appimages
     
-    # Monitor directory for changes using inotifywait (only watch for new files)
-    inotifywait -m -e create -e moved_to --format '%e %f' "$APPIMAGE_DIR" | while read event file; do
+    # Monitor directory for changes using inotifywait
+    # Use pipe character | as delimiter to handle filenames with spaces
+    inotifywait -m -e create -e moved_to -e delete -e moved_from --format '%e|%f' "$APPIMAGE_DIR" 2>&1 | while IFS='|' read -r event file; do
+        # Skip inotifywait setup messages
+        if [[ "$event" == "Setting up watches."* ]] || [[ "$event" == "Watches established."* ]]; then
+            continue
+        fi
+        
+        log_message "Event detected: [$event] File: [$file]"
+        
         if [[ "$file" == *.AppImage ]]; then
-         case "$event" in
+            log_message "Processing .AppImage file: $file"
+            case "$event" in
                 CREATE|MOVED_TO)
+                    log_message "Event matched: CREATE or MOVED_TO"
                     sleep 1  # Wait a moment for file to be fully copied
                     create_desktop_entry "$APPIMAGE_DIR/$file"
+                    log_message "Finished processing new AppImage: $file"
                     ;;
                 DELETE|MOVED_FROM)
-                    remove_desktop_entry "$file"
+                    log_message "Event matched: DELETE or MOVED_FROM"
+                    remove_desktop_entry "$APPIMAGE_DIR/$file"
+                    log_message "Finished processing removed AppImage: $file"
+                    ;;
+                *)
+                    log_message "Unknown event: $event"
                     ;;
             esac
+        else
+            log_message "File does not match *.AppImage pattern: [$file]"
         fi
     done
 }
