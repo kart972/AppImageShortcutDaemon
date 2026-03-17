@@ -12,6 +12,17 @@ DESKTOP_DIR="$HOME/.local/share/applications"
 ICON_DIR="$HOME/.local/share/icons/appimages"
 LOG_FILE="$HOME/.appimage-daemon.log"
 
+# debuging
+debugging=0
+
+# args handling
+for arg in "$@"; do
+  case $arg in --debug|-d) debugging=1 ;;
+    
+  esac
+done
+
+
 # Create necessary directories
 mkdir -p "$APPIMAGE_DIR"
 mkdir -p "$DESKTOP_DIR"
@@ -20,6 +31,9 @@ mkdir -p "$ICON_DIR"
 # Function to log messages
 log_message() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG_FILE"
+    if [ "$debugging" = 1 ]; then
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1"
+    fi
 }
 
 # Function to extract icon from AppImage
@@ -173,6 +187,21 @@ remove_desktop_entry() {
     log_message "======== REMOVE FUNCTION COMPLETED ========"
 }
 
+# Now support all cases file extension for appimage
+# Correct any variations of .AppImage extension (e.g., .appimage, .APPIMAGE, .AppImage, etc.)
+# By rewriting the file extension to .AppImage
+correct_appimage_extension() {
+    local filename="$1"
+    local lower=$(echo "$filename" | tr '[:upper:]' '[:lower:]')
+    
+    if [[ "$lower" == *.appimage && "$filename" != *.AppImage ]]; then
+        mv "$APPIMAGE_DIR/$filename" "$APPIMAGE_DIR/${filename%.*}.AppImage"
+        filename="${filename%.*}.AppImage"
+        log_message "Renamed file to have correct extension: $filename"
+    else
+        log_message "$filename"
+    fi
+}   
 
 
 # Main monitoring function
@@ -180,7 +209,7 @@ monitor_directory() {
     log_message "AppImage daemon started. Monitoring: $APPIMAGE_DIR"
     
     # Process existing AppImages first
-    # process_existing_appimages
+    process_existing_appimages
     
     # Monitor directory for changes using inotifywait
     # Use pipe character | as delimiter to handle filenames with spaces
@@ -190,10 +219,12 @@ monitor_directory() {
         if [[ "$event" == "Setting up watches."* ]] || [[ "$event" == "Watches established."* ]]; then
             continue
         fi
-        
         log_message "Event detected: [$event] File: [$file]"
         
+        correct_appimage_extension "$file"
+
         if [[ "$file" == *.AppImage ]]; then
+            
             log_message "Processing .AppImage file: $file"
             case "$event" in
                 CREATE|MOVED_TO)
@@ -217,15 +248,6 @@ monitor_directory() {
     done
 }
 
-# Check if inotify-tools is installed
-if ! command -v inotifywait &> /dev/null; then
-    echo "Error: inotify-tools is not installed."
-    echo "Please install it using:"
-    echo "  Ubuntu/Debian: sudo apt install inotify-tools"
-    echo "  Fedora: sudo dnf install inotify-tools"
-    echo "  Arch: sudo pacman -S inotify-tools"
-    exit 1
-fi
 
 # Start monitoring
 monitor_directory
