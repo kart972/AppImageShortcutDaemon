@@ -11,6 +11,11 @@ APPIMAGE_DIR="$HOME/Applications/AppImages"
 DESKTOP_DIR="$HOME/.local/share/applications"
 ICON_DIR="$HOME/.local/share/icons/appimages"
 LOG_FILE="$HOME/.appimage-daemon.log"
+USER_ICONS_DIR="$HOME/.local/share/icons/hicolor"
+
+# Application Default icons path
+APPLICATION_DEFAULT_ICON_PATH="usr/share/icons/hicolor"
+
 
 # debuging
 debugging=0
@@ -18,7 +23,7 @@ debugging=0
 # args handling
 for arg in "$@"; do
   case $arg in --debug|-d) debugging=1 ;;
-    
+
   esac
 done
 
@@ -32,7 +37,7 @@ mkdir -p "$ICON_DIR"
 log_message() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG_FILE"
     if [ "$debugging" = 1 ]; then
-        echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1"
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1">&2
     fi
 }
 
@@ -41,6 +46,7 @@ extract_icon() {
     local appimage="$1"
     local app_name="$2"
     local icon_path="$ICON_DIR/${app_name}.png"
+    local find_icon=0
     
     # Try to extract icon using --appimage-extract
     cd "$(dirname "$appimage")" || return 1
@@ -50,7 +56,31 @@ extract_icon() {
     
     # Extract the AppImage contents temporarily
     "$appimage" --appimage-extract >/dev/null 2>&1 || return 1
-    
+
+    # Different resolutions of icons support
+    local icons_folders=$(ls squashfs-root/$APPLICATION_DEFAULT_ICON_PATH 2>/dev/null)
+    # log_message "folders $icons_folders"
+    for icons_folder in $icons_folders; do
+        if [[ "$icons_folder" != *"x"* ]]; then
+            continue
+        fi
+        local icon_file=$(find "squashfs-root/$APPLICATION_DEFAULT_ICON_PATH/$icons_folder" -type f \( -name "*.png" -o -name "*.svg" \) | grep -iE "(icon|logo)" | head -n 1)
+        
+        if [ -n "$icon_file" ]; then
+            find_icon=1
+            cp "$icon_file" "$USER_ICONS_DIR/$icons_folder/apps/$app_name.png"
+            log_message "✓ Copied icon to: $USER_ICONS_DIR/$icons_folder/apps/${app_name}.png"
+        fi
+    done
+    # Should return application name because it's default handling of icons by desktop environment
+    if [ $find_icon -eq 1 ]; then
+        # update gnome icon cache
+        gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor >/dev/null
+        rm -rf squashfs-root
+        echo "$app_name"
+        return 0
+    fi
+
     # Look for icon files
     local icon_file=$(find squashfs-root -type f \( -name "*.png" -o -name "*.svg" \) | grep -iE "(icon|logo)" | head -n 1)
     
@@ -84,6 +114,7 @@ create_desktop_entry() {
     
     # Try to extract icon
     local icon_path=$(extract_icon "$appimage_path" "$appimage_filename")
+    log_message "Icon path returned from extract_icon: $icon_path"
     
     if [ -z "$icon_path" ]; then
         icon_path="application-x-executable"
@@ -119,7 +150,7 @@ clean_app_name() {
     # Remove common patterns: version numbers, architecture, etc.
     # Examples: -1.2.3, -v1.2.3, -x86_64, -amd64, -linux, etc.
     local cleaned=$(echo "$raw_name" | sed -E 's/-[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-z0-9]+)?//g' | \
-                                        sed -E 's/-(x86_64|amd64|i386|i686|arm64|armhf)//g' | \
+                                        sed -E 's/-(x64|x86_64|amd64|i386|i686|arm64|armhf)//g' | \
                                         sed -E 's/-(linux|Linux)//g' | \
                                         sed -E 's/-v[0-9].*//g' | \
                                         sed -E 's/_/ /g' | \
@@ -171,6 +202,24 @@ remove_desktop_entry() {
         log_message "✗ Desktop file not found at: $desktop_file"
     fi
     
+    # Also remove different resolutions of icons is exists
+    local icons_folders=$(ls $USER_ICONS_DIR 2>/dev/null)
+    # log_message "Checking user icons folders: $icons_folders"
+    for icons_folder in $icons_folders; do
+        if [[ "$icons_folder" != *"x"* ]]; then
+            continue
+        fi
+        local local_icon_file="$USER_ICONS_DIR/$icons_folder/apps/${appimage_filename}.png"
+        
+        if [ -f "$local_icon_file" ]; then
+            rm -f "$local_icon_file"
+            log_message "✓ Removed icon file: $local_icon_file"
+            removed_something=1
+        else
+            log_message "✗ Icon file not found at: $local_icon_file"
+        fi
+    done
+
     if [ -f "$icon_file" ]; then
         rm -f "$icon_file"
         log_message "✓ Removed icon file: $icon_file"
