@@ -41,61 +41,73 @@ log_message() {
     fi
 }
 
-# Function to extract icon from AppImage
+# Function to get StartupWMClass from the AppImage's bundled .desktop file (without running the app)
+extract_wm_class() {
+    local bundled_desktop="$1"
+    [ -r "$bundled_desktop" ] || return 1
+
+    # 1. Read StartupWMClass= directly from the bundled .desktop file
+    local wm_class=$(grep -m 1 '^StartupWMClass=' "$bundled_desktop" | cut -d'=' -f2- | tr -d '\r')
+
+    # 2. Fallback: use the bundled .desktop filename (e.g. io.missioncenter.MissionCenter.desktop -> io.missioncenter.MissionCenter)
+    if [ -z "$wm_class" ]; then
+        wm_class=$(basename "$bundled_desktop" .desktop)
+    fi
+
+    echo "$wm_class"
+}
+
+# Function to extract icon from already-extracted squashfs-root
 extract_icon() {
-    local appimage="$1"
+    local squashfs_root="$1"
     local app_name="$2"
     local icon_path="$ICON_DIR/${app_name}.png"
     local find_icon=0
-    
-    # Try to extract icon using --appimage-extract
-    cd "$(dirname "$appimage")" || return 1
-    
-    # Make AppImage executable if not already
-    chmod +x "$appimage"
-    
-    # Extract the AppImage contents temporarily
-    "$appimage" --appimage-extract >/dev/null 2>&1 || return 1
+
+    [ -d "$squashfs_root" ] || return 1
 
     # Different resolutions of icons support
-    local icons_folders=$(ls squashfs-root/$APPLICATION_DEFAULT_ICON_PATH 2>/dev/null)
-    # log_message "folders $icons_folders"
+    local icons_folders=$(ls "$squashfs_root/$APPLICATION_DEFAULT_ICON_PATH" 2>/dev/null)
     for icons_folder in $icons_folders; do
         if [[ "$icons_folder" != *"x"* ]]; then
             continue
         fi
-        local icon_file=$(find "squashfs-root/$APPLICATION_DEFAULT_ICON_PATH/$icons_folder" -type f \( -name "*.png" -o -name "*.svg" \) | grep -iE "(icon|logo)" | head -n 1)
+        local icon_file=$(find "$squashfs_root/$APPLICATION_DEFAULT_ICON_PATH/$icons_folder" \( -type f -o -type l \) \( -name "*.png" -o -name "*.svg" \) 2>/dev/null | head -n 1)
         
-        if [ -n "$icon_file" ]; then
+        if [ -n "$icon_file" ] && [ -r "$icon_file" ]; then
             find_icon=1
-            cp "$icon_file" "$USER_ICONS_DIR/$icons_folder/apps/$app_name.png"
+            mkdir -p "$USER_ICONS_DIR/$icons_folder/apps"
+            cp -L "$icon_file" "$USER_ICONS_DIR/$icons_folder/apps/$app_name.png"
             log_message "✓ Copied icon to: $USER_ICONS_DIR/$icons_folder/apps/${app_name}.png"
         fi
     done
+
     # Should return application name because it's default handling of icons by desktop environment
     if [ $find_icon -eq 1 ]; then
         # update gnome icon cache
-        gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor >/dev/null
-        rm -rf squashfs-root
+        gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor >/dev/null 2>&1
         echo "$app_name"
         return 0
     fi
 
-    # Look for icon files
-    local icon_file=$(find squashfs-root -type f \( -name "*.png" -o -name "*.svg" \) | grep -iE "(icon|logo)" | head -n 1)
+    # Look for icon files (.DirIcon first, then icon/logo, then any png/svg)
+    local icon_file=""
+    if [ -r "$squashfs_root/.DirIcon" ]; then
+        icon_file="$squashfs_root/.DirIcon"
+    else
+        icon_file=$(find "$squashfs_root" \( -type f -o -type l \) \( -name "*.png" -o -name "*.svg" \) 2>/dev/null | grep -iE "(icon|logo)" | head -n 1)
+    fi
     
     if [ -z "$icon_file" ]; then
         # If no icon with "icon" or "logo" in name, get any png/svg
-        icon_file=$(find squashfs-root -type f \( -name "*.png" -o -name "*.svg" \) | head -n 1)
+        icon_file=$(find "$squashfs_root" \( -type f -o -type l \) \( -name "*.png" -o -name "*.svg" \) 2>/dev/null | head -n 1)
     fi
     
-    if [ -n "$icon_file" ]; then
-        cp "$icon_file" "$icon_path"
-        rm -rf squashfs-root
+    if [ -n "$icon_file" ] && [ -r "$icon_file" ]; then
+        cp -L "$icon_file" "$icon_path"
         echo "$icon_path"
         return 0
     else
-        rm -rf squashfs-root
         return 1
     fi
 }
@@ -104,17 +116,50 @@ extract_icon() {
 create_desktop_entry() {
     local appimage_path="$1"
     local appimage_filename=$(basename "$appimage_path" .AppImage)
-    local appimage_name=$(clean_app_name "$appimage_filename")
     local desktop_file="$DESKTOP_DIR/${appimage_filename}.desktop"
-    
-    log_message "Creating desktop entry for: $appimage_name"
     
     # Make AppImage executable
     chmod +x "$appimage_path"
     
+    # Extract AppImage once into a temporary directory (without running the app)
+    # Only run --appimage-extract on Type 2 AppImages (magic bytes 414902 at offset 8);
+    # Type 1 AppImages ignore --appimage-extract and would launch the GUI instead.
+    local tmp_dir=$(mktemp -d)
+    local squashfs_root="$tmp_dir/squashfs-root"
+    local magic=$(dd if="$appimage_path" bs=1 skip=8 count=3 2>/dev/null | od -An -tx1 | tr -d ' \n')
+    if [ "$magic" = "414902" ]; then
+        (cd "$tmp_dir" && "$appimage_path" --appimage-extract >/dev/null 2>&1)
+    else
+        log_message "Skipping extraction for non-Type-2 AppImage (magic: $magic): $appimage_filename"
+    fi
+
+    # Find bundled .desktop file inside the AppImage
+    local bundled_desktop=$(find "$squashfs_root" -maxdepth 1 -name "*.desktop" 2>/dev/null | head -n 1)
+    if [ -z "$bundled_desktop" ]; then
+        bundled_desktop=$(find "$squashfs_root/usr/share/applications" -maxdepth 2 -name "*.desktop" 2>/dev/null | head -n 1)
+    fi
+
+    # Get StartupWMClass from bundled .desktop file
+    local wm_class=$(extract_wm_class "$bundled_desktop")
+
+    # Prefer Name= from bundled .desktop file, fallback to cleaned filename
+    local appimage_name=""
+    if [ -r "$bundled_desktop" ]; then
+        appimage_name=$(grep -m 1 '^Name=' "$bundled_desktop" | cut -d'=' -f2- | tr -d '\r')
+        appimage_name=$(clean_app_name "$appimage_name")
+    fi
+    if [ -z "$appimage_name" ]; then
+        appimage_name=$(clean_app_name "$appimage_filename")
+    fi
+
+    log_message "Creating desktop entry for: $appimage_name (StartupWMClass: ${wm_class:-none})"
+    
     # Try to extract icon
-    local icon_path=$(extract_icon "$appimage_path" "$appimage_filename")
+    local icon_path=$(extract_icon "$squashfs_root" "$appimage_filename")
     log_message "Icon path returned from extract_icon: $icon_path"
+
+    # Clean up extracted files
+    rm -rf "$tmp_dir"
     
     if [ -z "$icon_path" ]; then
         icon_path="application-x-executable"
@@ -135,6 +180,10 @@ Icon=$icon_path
 Terminal=false
 Categories=Utility;
 EOF
+
+    if [ -n "$wm_class" ]; then
+        echo "StartupWMClass=$wm_class" >> "$desktop_file"
+    fi
     
     chmod +x "$desktop_file"
     log_message "Desktop entry created: $desktop_file"
@@ -147,17 +196,19 @@ EOF
 clean_app_name() {
     local raw_name="$1"
     
-    # Remove common patterns: version numbers, architecture, etc.
-    # Examples: -1.2.3, -v1.2.3, -x86_64, -amd64, -linux, etc.
-    local cleaned=$(echo "$raw_name" | sed -E 's/-[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-z0-9]+)?//g' | \
-                                        sed -E 's/-(x64|x86_64|amd64|i386|i686|arm64|armhf)//g' | \
-                                        sed -E 's/-(linux|Linux)//g' | \
-                                        sed -E 's/-v[0-9].*//g' | \
-                                        sed -E 's/_/ /g' | \
-                                        sed -E 's/-/ /g' | \
+    # Remove common patterns: duplicate markers, version numbers, architecture, OS tags, hashes, and trailing numbers
+    local cleaned=$(echo "$raw_name" | sed -E 's/\([0-9]+\)$//' | \
+                                        sed -E 's/[-_. ][vV]?[0-9]+\.[0-9]+.*//g' | \
+                                        sed -E 's/[-_. ][vV][0-9]+.*//g' | \
+                                        sed -E 's/[-_. ](x64|x86_64|x86-64|amd64|i386|i686|arm64|aarch64|armhf)//Ig' | \
+                                        sed -E 's/[-_. ](linux|ubuntu|appimage|portable|latest|stable)//Ig' | \
+                                        sed -E 's/[-_. ][0-9a-f]{7,}$//Ig' | \
+                                        sed -E 's/[-_. ][0-9]+$//g' | \
+                                        sed -E 's/[_-]/ /g' | \
                                         sed -E 's/  +/ /g' | \
                                         xargs)
-    
+
+    [ -z "$cleaned" ] && cleaned="$raw_name"
     echo "$cleaned"
 }
 
